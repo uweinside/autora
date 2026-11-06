@@ -1,12 +1,9 @@
 import { useEffect, useState } from 'react';
 import { PublicClientApplication } from '@azure/msal-browser';
-import { WEEK_PLAN } from './content.js';
+import { SCENARIOS } from './content.js';
 
 const GRAPH_SCOPES = ['User.Read', 'Mail.Send', 'Calendars.ReadWrite'];
 const CLIENT_ID = import.meta.env.VITE_AZURE_CLIENT_ID;
-const EMAIL_COUNT = WEEK_PLAN.reduce((total, day) => total + day.emails.length, 0);
-const MEETING_COUNT = WEEK_PLAN.reduce((total, day) => total + day.meetings.length, 0);
-const ACTIVITY_COUNT = EMAIL_COUNT + MEETING_COUNT;
 
 function localDateValue(date = new Date()) {
   const year = date.getFullYear();
@@ -43,6 +40,12 @@ function randomSenderAssignments(dayCount, accounts) {
 }
 
 function App() {
+  const [scenarioId, setScenarioId] = useState(SCENARIOS[0].id);
+  const scenario = SCENARIOS.find((item) => item.id === scenarioId);
+  const dayCount = scenario.week.length;
+  const emailCount = scenario.week.reduce((total, day) => total + day.emails.length, 0);
+  const meetingCount = scenario.week.reduce((total, day) => total + day.meetings.length, 0);
+  const activityCount = emailCount + meetingCount;
   const [clientId, setClientId] = useState(() => CLIENT_ID || window.localStorage.getItem('msalClientId') || '');
   const [clientIdInput, setClientIdInput] = useState(CLIENT_ID || '');
   const [client, setClient] = useState(null);
@@ -54,10 +57,11 @@ function App() {
   const [results, setResults] = useState([]);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
+  const batchLocked = busy || results.length > 0;
 
   useEffect(() => {
-    setSenderByDay(randomSenderAssignments(WEEK_PLAN.length, accounts));
-  }, [accounts]);
+    setSenderByDay(randomSenderAssignments(dayCount, accounts));
+  }, [accounts, dayCount]);
 
   useEffect(() => {
     if (!clientId) {
@@ -92,17 +96,19 @@ function App() {
     };
   }, [clientId]);
 
-  const rows = WEEK_PLAN.map((entry, index) => ({
+  const rows = scenario.week.map((entry, index) => ({
     ...entry,
     day: index + 1,
     date: addDays(startDate, index),
+    emails: entry.emails.map((activity) => ({ ...activity, id: `${scenario.id}:${activity.sourceRef}` })),
+    meetings: entry.meetings.map((activity) => ({ ...activity, id: `${scenario.id}:${activity.sourceRef}` })),
   }));
   const sentCount = results.filter((result) => result.status === 'sent').length;
   const failedCount = results.filter((result) => result.status === 'failed').length;
   const resultById = Object.fromEntries(results.map((result) => [result.id, result]));
 
   async function signIn() {
-    if (!client || accounts.length >= 3 || busy || authenticating) return;
+    if (!client || accounts.length >= 3 || batchLocked || authenticating) return;
     setMessage('');
     setAuthenticating(true);
     try {
@@ -123,7 +129,7 @@ function App() {
   }
 
   async function removeAccount(accountToRemove) {
-    if (!client || busy || authenticating) return;
+    if (!client || batchLocked || authenticating) return;
     setAuthenticating(true);
     setMessage('');
     try {
@@ -184,18 +190,19 @@ function App() {
 
   async function sendBatch(event) {
     event.preventDefault();
-    if (!client || !accounts.length || !target.trim() || !startDate || busy) return;
+    if (!client || !accounts.length || !target.trim() || !startDate || batchLocked || authenticating) return;
+    const recipient = target.trim();
     const tasks = rows.flatMap((row) => {
       const sender = accounts.find((item) => item.homeAccountId === senderByDay[row.day])
         || accounts[(row.day - 1) % accounts.length];
       return [
-        ...row.emails.map((activity) => ({ id: activity.sourceRef, kind: 'email', activity, row, sender })),
-        ...row.meetings.map((activity) => ({ id: activity.sourceRef, kind: 'meeting', activity, row, sender })),
+        ...row.emails.map((activity) => ({ id: activity.id, kind: 'email', activity, row, sender })),
+        ...row.meetings.map((activity) => ({ id: activity.id, kind: 'meeting', activity, row, sender })),
       ];
     });
     const senderCount = new Set(tasks.map((task) => task.sender.homeAccountId)).size;
     const accepted = window.confirm(
-      `Send ${EMAIL_COUNT} emails and create ${MEETING_COUNT} calendar invitations for ${target.trim()} using ${senderCount} sender account${senderCount === 1 ? '' : 's'}? Activity will span ${formatDate(startDate)} through ${formatDate(addDays(startDate, 6))}.`,
+      `Scenario: ${scenario.industry} - ${scenario.title}\n\nSend ${emailCount} emails and create ${meetingCount} calendar invitations for ${recipient} using ${senderCount} sender account${senderCount === 1 ? '' : 's'}? Activity will span ${formatDate(startDate)} through ${formatDate(addDays(startDate, dayCount - 1))}.`,
     );
     if (!accepted) return;
 
@@ -226,7 +233,7 @@ function App() {
               message: {
                 subject: task.activity.subject,
                 body: { contentType: 'Text', content: task.activity.body },
-                toRecipients: [{ emailAddress: { address: target.trim() } }],
+                toRecipients: [{ emailAddress: { address: recipient } }],
               },
               saveToSentItems: true,
             });
@@ -236,7 +243,7 @@ function App() {
               body: { contentType: 'Text', content: task.activity.body },
               start: { dateTime: `${task.row.date}T${task.activity.startTime}:00`, timeZone: 'UTC' },
               end: { dateTime: `${task.row.date}T${task.activity.endTime}:00`, timeZone: 'UTC' },
-              attendees: [{ emailAddress: { address: target.trim() }, type: 'required' }],
+              attendees: [{ emailAddress: { address: recipient }, type: 'required' }],
               showAs: 'busy',
             });
           }
@@ -270,13 +277,13 @@ function App() {
       <main id="top">
         <section className="intro">
           <div className="intro-copy">
-            <p className="eyebrow">A FICTIONAL PROJECT, FULLY IN MOTION</p>
-            <h1>Give Autora<br /><em>a week of history.</em></h1>
+            <p className="eyebrow">FICTIONAL INDUSTRIES, EVERYDAY OPERATIONS</p>
+            <h1>Give your demo<br /><em>a week of history.</em></h1>
             <p className="intro-description">Create a believable trail of project mail and calendar activity in your demo inbox. Review the week, sign in, and send it when you’re ready.</p>
           </div>
-          <div className="week-stamp" aria-label={`One week, ${EMAIL_COUNT} emails, ${MEETING_COUNT} meetings`}>
-            <span className="stamp-caption">ONE PROJECT WEEK</span>
-            <strong>{EMAIL_COUNT}<span> / </span>{MEETING_COUNT}</strong>
+          <div className="week-stamp" aria-label={`One week, ${emailCount} emails, ${meetingCount} meetings`}>
+            <span className="stamp-caption">ONE SCENARIO WEEK</span>
+            <strong>{emailCount}<span> / </span>{meetingCount}</strong>
             <span className="stamp-foot">MESSAGES <i /> MEETINGS</span>
           </div>
         </section>
@@ -290,6 +297,16 @@ function App() {
 
             <form onSubmit={sendBatch}>
               <div className="field-block">
+                <label className="field-label" htmlFor="scenario">SCENARIO</label>
+                <select id="scenario" value={scenarioId} onChange={(event) => setScenarioId(event.target.value)} disabled={batchLocked} aria-describedby="scenario-description scenario-counts">
+                  {SCENARIOS.map((item) => <option key={item.id} value={item.id}>{item.industry} - {item.title}</option>)}
+                </select>
+                <p className="field-hint" id="scenario-description">{scenario.description}</p>
+                <p className="field-hint" id="scenario-counts">{dayCount} days · {emailCount} emails · {meetingCount} appointments. Preview without signing in.</p>
+                {batchLocked && <p className="field-hint">Reset the batch after sending finishes to change the scenario or delivery settings.</p>}
+              </div>
+
+              <div className="field-block">
                 <label className="field-label">SENDER ACCOUNT</label>
                 {accounts.length > 0 ? (
                   <div className="account-roster">
@@ -297,16 +314,16 @@ function App() {
                       <div className="signed-in" key={senderAccount.homeAccountId}>
                         <span className="account-avatar">{(senderAccount.name || senderAccount.username || 'M').slice(0, 1).toUpperCase()}</span>
                         <span className="account-details"><strong>{senderAccount.name || 'Microsoft account'}</strong><small>{senderAccount.username}</small></span>
-                        <button className="text-button" type="button" onClick={() => removeAccount(senderAccount)} disabled={busy || authenticating}>Remove</button>
+                        <button className="text-button" type="button" onClick={() => removeAccount(senderAccount)} disabled={batchLocked || authenticating}>Remove</button>
                       </div>
                     ))}
-                    <button className="add-account-button" type="button" onClick={signIn} disabled={!client || busy || authenticating || accounts.length >= 3}>
+                    <button className="add-account-button" type="button" onClick={signIn} disabled={!client || batchLocked || authenticating || accounts.length >= 3}>
                       <span aria-hidden="true">+</span> {authenticating ? 'Signing in...' : 'Add sender account'} <small>{accounts.length}/3</small>
                     </button>
                   </div>
                 ) : clientId ? (
                   <>
-                    <button className="sign-in-button" type="button" onClick={signIn} disabled={!client || busy}>
+                    <button className="sign-in-button" type="button" onClick={signIn} disabled={!client || batchLocked || authenticating}>
                       <span className="ms-mark" aria-hidden="true"><i /><i /><i /><i /></span>
                       {client ? 'Sign in with Microsoft' : 'Connecting to Microsoft...'}
                       <span className="button-arrow">↗</span>
@@ -328,13 +345,13 @@ function App() {
 
               <div className="field-block">
                 <label className="field-label" htmlFor="target-email">RECIPIENT</label>
-                <input id="target-email" type="email" autoComplete="email" placeholder="demo@example.com" value={target} onChange={(event) => setTarget(event.target.value)} required disabled={busy} />
+                <input id="target-email" type="email" autoComplete="email" placeholder="demo@example.com" value={target} onChange={(event) => setTarget(event.target.value)} required disabled={batchLocked} />
                 <p className="field-hint">Calendar invitations go to this address too.</p>
               </div>
 
               <div className="field-block date-block">
                 <label className="field-label" htmlFor="start-date">FIRST DAY OF THE WEEK</label>
-                <input id="start-date" type="date" value={startDate} onChange={(event) => setStartDate(event.target.value)} required disabled={busy} />
+                <input id="start-date" type="date" value={startDate} onChange={(event) => setStartDate(event.target.value)} required disabled={batchLocked} />
                 <p className="field-hint">Seven consecutive calendar days, appointments at UTC.</p>
               </div>
 
@@ -343,23 +360,24 @@ function App() {
                   <span>{busy ? 'Sending activity...' : results.length ? 'Batch complete; reset to run again' : 'Send week to demo account'}</span>
                   <span aria-hidden="true">↗</span>
                 </button>
-                <p className="send-note">{EMAIL_COUNT} emails and {MEETING_COUNT} calendar invitations. Emails send immediately.</p>
+                <p className="send-note">{emailCount} emails and {meetingCount} calendar invitations. Emails send immediately.</p>
                 {results.length > 0 && !busy && <button className="reset-button" type="button" onClick={() => { setResults([]); setMessage(''); }}>Start another run</button>}
+                {results.length > 0 && !busy && <p className="field-hint">Reset clears local status only. It does not delete sent mail or appointments. Sending again creates another batch.</p>}
               </div>
             </form>
 
             {message && <div className="message-banner" role="status">{message}</div>}
             {results.length > 0 && <div className="run-status" role="status">
               <strong>{busy ? 'Batch in progress' : failedCount ? 'Batch finished with errors' : 'Week sent'}</strong>
-              <span>{sentCount} of {ACTIVITY_COUNT} actions sent{failedCount ? ` · ${failedCount} failed` : ''}</span>
+              <span>{sentCount} of {activityCount} actions sent{failedCount ? ` · ${failedCount} failed` : ''}</span>
             </div>}
           </section>
 
           <section className="preview-panel" aria-labelledby="preview-title">
             <div className="section-heading preview-heading">
               <span className="section-index">02</span>
-              <div><h2 id="preview-title">The Autora week</h2><p>Seven notes, seven moments to meet.</p></div>
-              <span className="preview-count">{EMAIL_COUNT} MAIL / {MEETING_COUNT} MEET</span>
+              <div><h2 id="preview-title">The {scenario.industry} week</h2><p>{scenario.title}</p></div>
+              <span className="preview-count">{emailCount} MAIL / {meetingCount} MEET</span>
             </div>
             <div className="day-list">
               {rows.map((row) => {
@@ -372,7 +390,7 @@ function App() {
                       <div className="day-meta"><span>{formatDate(row.date)}</span><span className="day-tag">DAY {row.day} · {row.emails.length} MAIL / {row.meetings.length} MEET</span></div>
                       <div className="day-activities">
                         {row.emails.map((activity) => {
-                          const result = resultById[activity.sourceRef];
+                          const result = resultById[activity.id];
                           return <div className="activity-item" key={activity.sourceRef}>
                             <span className="activity-type">MAIL</span>
                             <span className="source-ref">{activity.sourceRef}</span>
@@ -382,7 +400,7 @@ function App() {
                           </div>;
                         })}
                         {row.meetings.map((activity) => {
-                          const result = resultById[activity.sourceRef];
+                          const result = resultById[activity.id];
                           return <div className="activity-item" key={activity.sourceRef}>
                             <span className="activity-type meeting">MEET</span>
                             <span className="source-ref">{activity.sourceRef}</span>
@@ -399,7 +417,7 @@ function App() {
                 );
               })}
             </div>
-            <div className="preview-footer"><span className="footer-rule" /><span>THE AUTORA PROJECT · INTERNAL WORKING WEEK</span><span className="footer-rule" /></div>
+            <div className="preview-footer"><span className="footer-rule" /><span>{scenario.industry.toUpperCase()} · INTERNAL WORKING WEEK</span><span className="footer-rule" /></div>
           </section>
         </div>
 
