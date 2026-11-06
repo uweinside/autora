@@ -1,0 +1,34 @@
+@baseUrl = http://localhost:5173
+@connectionId = replace-with-connect-response
+
+### First run az login --tenant YOUR-TENANT-ID on the machine running the launcher
+POST {{baseUrl}}/api/foundry/connect
+Content-Type: application/json
+X-Autora-Client: 1
+Origin: http://localhost:5173
+
+{
+  "endpoint": "https://YOUR-RESOURCE.openai.azure.com",
+  "deployment": "YOUR-DEPLOYMENT",
+  "tenantId": "00000000-0000-0000-0000-000000000001"
+}
+
+### Generate a week; opaque aliases are not Microsoft account IDs
+POST {{baseUrl}}/api/foundry/generate
+Content-Type: application/json
+X-Autora-Client: 1
+Origin: http://localhost:5173
+
+{
+  "connectionId": "{{connectionId}}",
+  "industry": "Energy & Utilities",
+  "useCase": "Evaluate building datacenters on existing power-station sites.",
+  "stakeholders": [{ "key": "s1", "displayName": "Configured sender name" }]
+}
+
+### Invalid input returns Problem Details without contacting Azure
+POST {{baseUrl}}/api/foundry/generate
+Content-Type: application/json
+X-Autora-Client: 1
+
+{ "connectionId": "", "industry": "", "useCase": null, "stakeholders": [] }

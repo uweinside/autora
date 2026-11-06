@@ -5,3 +5,5 @@ dist/
 release/
 launcher/bin/
 launcher/obj/
+launcher.Tests/bin/
+launcher.Tests/obj/
