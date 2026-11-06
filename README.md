@@ -36,6 +36,8 @@ By default, recipients supply their own client ID. To preconfigure a shared regi
 
 The **Package Windows download** GitHub Actions workflow builds and tests the ZIP. Run it manually to download a workflow artifact, or push a tag matching the version in `package.json` (for example `v0.1.0`) to create a GitHub Release with the ZIP attached. Workflow builds omit a client ID so recipients configure their own registration.
 
+To publish, commit the desired package version and source changes, push them, then run `git tag v0.1.0` and `git push origin v0.1.0` (substituting the current version). The workflow rejects tags that do not exactly match `v<version>` from `package.json` and publishes the release with generated release notes only after the extracted ZIP passes its tests.
+
 ## Existing Registration and Demo Tenant Users
 
 For an existing personal-only app registration, open **Entra admin center > App registrations > your app > Authentication > Supported account types** and select **Accounts in any organizational directory and personal Microsoft accounts**. In the German UI, start from **App-Registrierungen > Authentifizierung**. Save the change and retain the existing client ID, SPA redirect URI, and delegated permissions. If editing the manifest instead, the corresponding `signInAudience` value is `AzureADandPersonalMicrosoftAccount`.

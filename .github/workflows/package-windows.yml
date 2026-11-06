@@ -1,0 +1,94 @@
+name: Package Windows download
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: package-windows-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build and test Windows ZIP
+    runs-on: windows-latest
+    timeout-minutes: 20
+    outputs:
+      version: ${{ steps.package.outputs.version }}
+      archive: ${{ steps.package.outputs.archive }}
+    env:
+      VITE_AZURE_CLIENT_ID: ''
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Validate package version
+        id: package
+        shell: pwsh
+        run: |
+          $version = (Get-Content 'package.json' -Raw | ConvertFrom-Json).version
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -cne "v$version") {
+            throw "Release tag '$env:GITHUB_REF_NAME' must match package.json version 'v$version'."
+          }
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "archive=autora-activity-simulator-$version-win-x64.zip" >> $env:GITHUB_OUTPUT
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Install dependencies
+        run: npm.cmd ci
+
+      - name: Build portable ZIP
+        run: npm.cmd run package:windows
+
+      - name: Test extracted portable ZIP
+        run: npm.cmd run test:package
+
+      - name: Upload tested ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64
+          path: release\${{ steps.package.outputs.archive }}
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Download tested ZIP
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-x64
+          path: release
+
+      - name: Create release with ZIP
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_VERSION: ${{ needs.build.outputs.version }}
+          RELEASE_ARCHIVE: ${{ needs.build.outputs.archive }}
+        run: |
+          gh release create "$RELEASE_TAG" "release/$RELEASE_ARCHIVE" \
+            --verify-tag \
+            --title "Autora Activity Simulator v$RELEASE_VERSION" \
+            --generate-notes
