@@ -14,9 +14,14 @@
     <DebugType>none</DebugType>
   </PropertyGroup>
   <ItemGroup>
+    <EmbeddedResource Include="Foundry\scenario-schema.json" LogicalName="foundry-scenario-schema.json" />
     <EmbeddedResource Include="..\dist\**\*">
       <LogicalName>wwwroot/%(RecursiveDir)%(Filename)%(Extension)</LogicalName>
     </EmbeddedResource>
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Azure.Identity" Version="1.21.0" />
+    <PackageReference Include="Microsoft.AspNetCore.OpenApi" Version="10.0.14" />
   </ItemGroup>
   <Target Name="RequireWebBuild" BeforeTargets="PrepareForBuild">
     <Error Condition="!Exists('..\dist\index.html')" Text="Build the website first with npm run build." />

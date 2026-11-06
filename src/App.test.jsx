@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from './App.jsx';
 import { SCENARIOS } from './content.js';
+import { generatedScenarioFixture } from './test/generatedScenarioFixture.js';
 
 const { account, microsoft } = vi.hoisted(() => {
   const account = { homeAccountId: 'sender-1', username: 'sender@example.com', name: 'Demo Sender' };
@@ -14,6 +15,8 @@ const { account, microsoft } = vi.hoisted(() => {
       setActiveAccount: vi.fn(),
       acquireTokenSilent: vi.fn(),
       acquireTokenPopup: vi.fn(),
+      loginPopup: vi.fn(),
+      logoutPopup: vi.fn(),
     },
   };
 });
@@ -30,8 +33,225 @@ beforeEach(() => {
   microsoft.getAllAccounts.mockReturnValue([account]);
   microsoft.acquireTokenSilent.mockResolvedValue({ accessToken: 'test-token' });
   microsoft.acquireTokenPopup.mockResolvedValue({ accessToken: 'test-token' });
+  microsoft.logoutPopup.mockResolvedValue(undefined);
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true }));
   vi.spyOn(window, 'confirm').mockReturnValue(true);
+});
+
+describe('Foundry generation and sender-backed stakeholders', () => {
+  const second = { homeAccountId: 'sender-2', username: 'second@example.com', name: 'Second Sender' };
+  const third = { homeAccountId: 'sender-3', username: 'third@example.com', name: 'Third Sender' };
+
+  async function prepareAi(accounts = [account, second, third], useCase = 'Evaluate datacenters on existing power-station sites.') {
+    microsoft.getAllAccounts.mockReturnValue(accounts);
+    fetch.mockImplementation(async (url) => {
+      if (url === '/api/foundry/connect') return { ok: true, json: async () => ({ connectionId: 'local-connection' }) };
+      if (url === '/api/foundry/generate') return { ok: true, json: async () => generatedScenarioFixture(accounts.map((_sender, index) => `s${index + 1}`)) };
+      return { ok: true };
+    });
+    render(<App />);
+    await screen.findAllByText(account.username);
+    fireEvent.change(screen.getByLabelText('SCENARIO SOURCE'), { target: { value: 'ai' } });
+    for (const [label, value] of [
+      ['FOUNDRY RESOURCE ENDPOINT', 'https://demo.openai.azure.com'],
+      ['MODEL DEPLOYMENT', 'demo-model'],
+      ['FOUNDRY TENANT ID', '00000000-0000-0000-0000-000000000001'],
+    ]) fireEvent.change(screen.getByLabelText(label), { target: { value } });
+    fireEvent.click(screen.getByRole('button', { name: 'Connect using Azure CLI' }));
+    await screen.findByText(/Connected using Azure CLI/);
+    fireEvent.change(screen.getByLabelText('INDUSTRY'), { target: { value: 'Energy & Utilities' } });
+    fireEvent.change(screen.getByLabelText('SPECIFIC USE CASE (OPTIONAL)'), { target: { value: useCase } });
+    fireEvent.change(screen.getByLabelText('RECIPIENT'), { target: { value: 'recipient@example.com' } });
+    fireEvent.change(screen.getByLabelText('FIRST DAY OF THE WEEK'), { target: { value: '2026-12-29' } });
+  }
+
+  async function generate() {
+    fireEvent.click(screen.getByRole('button', { name: 'Generate week' }));
+    await screen.findByText(/Week generated/);
+  }
+
+  it('migrates saved browser-flow settings without sending or retaining the old Foundry client ID', async () => {
+    window.localStorage.setItem('autoraFoundrySettings', JSON.stringify({
+      endpoint: 'https://demo.openai.azure.com',
+      deployment: 'demo-model',
+      tenantId: '00000000-0000-0000-0000-000000000001',
+      clientId: 'obsolete-foundry-client-id',
+    }));
+    await prepareAi([account]);
+    expect(screen.queryByText(/Could not load saved Foundry settings/)).toBeNull();
+    expect(fetch.mock.calls[0][1].body).not.toContain('clientId');
+    expect(window.localStorage.getItem('autoraFoundrySettings')).not.toContain('clientId');
+  });
+
+  it('reports CLI authentication failures and disables generation after a failed reconnect', async () => {
+    await prepareAi([account]);
+    await generate();
+    fetch.mockResolvedValueOnce({ ok: false, json: async () => ({
+      detail: 'Run az login --tenant <your-tenant-id>, then connect again.',
+    }) });
+    fireEvent.click(screen.getByRole('button', { name: 'Connect using Azure CLI' }));
+    await screen.findByText(/Run az login --tenant/);
+    expect(screen.getByRole('button', { name: 'Generate week' }).disabled).toBe(true);
+    expect(screen.getByText('Power-station site evaluation')).toBeTruthy();
+    expect(microsoft.loginPopup).not.toHaveBeenCalled();
+  });
+
+  it('checks the CLI session without a browser prompt and ignores a cancelled connection result', async () => {
+    await prepareAi([account]);
+    let finish;
+    fetch.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    fireEvent.click(screen.getByRole('button', { name: 'Connect using Azure CLI' }));
+    expect(screen.getByRole('button', { name: 'Checking Azure CLI session...' }).disabled).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel AI operation' }));
+    await act(async () => finish({ ok: true, json: async () => ({ connectionId: 'cancelled-connection' }) }));
+    expect(screen.getByRole('button', { name: 'Generate week' }).disabled).toBe(true);
+    expect(microsoft.loginPopup).not.toHaveBeenCalled();
+  });
+
+  it('generates with names and aliases only, then delivers every item through its exact sender', async () => {
+    await prepareAi();
+    const connection = fetch.mock.calls.find(([url]) => url.endsWith('/connect'));
+    expect(JSON.parse(connection[1].body)).toEqual({
+      endpoint: 'https://demo.openai.azure.com',
+      deployment: 'demo-model',
+      tenantId: '00000000-0000-0000-0000-000000000001',
+    });
+    expect(screen.queryByLabelText('FOUNDRY APP CLIENT ID')).toBeNull();
+    expect(microsoft.loginPopup).not.toHaveBeenCalled();
+    await generate();
+    const generation = fetch.mock.calls.find(([url]) => url.endsWith('/generate'));
+    expect(JSON.parse(generation[1].body)).toEqual({
+      connectionId: 'local-connection',
+      industry: 'Energy & Utilities',
+      useCase: 'Evaluate datacenters on existing power-station sites.',
+      stakeholders: [
+        { key: 's1', displayName: account.name },
+        { key: 's2', displayName: second.name },
+        { key: 's3', displayName: third.name },
+      ],
+    });
+    expect(generation[1].body).not.toContain('@');
+    expect(generation[1].body).not.toContain('sender-');
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(microsoft.acquireTokenSilent).not.toHaveBeenCalled();
+    expect(window.confirm).not.toHaveBeenCalled();
+    expect(screen.getAllByText('Sender: Demo Sender — Programme lead').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('Organizer: Third Sender — Site lead').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('Related activities: AI-MAIL-01').length).toBeGreaterThan(0);
+    expect(document.querySelectorAll('.day-sender')).toHaveLength(0);
+    microsoft.acquireTokenSilent.mockImplementation(async ({ account: sender }) => ({ accessToken: `token-${sender.homeAccountId}` }));
+    submitBatch();
+    await screen.findByText('Week sent');
+    const graphCalls = fetch.mock.calls.filter(([url]) => url.startsWith('https://graph.'));
+    const fixture = generatedScenarioFixture(['s1', 's2', 's3']);
+    const activities = fixture.week.flatMap((day) => [...day.emails, ...day.meetings]);
+    expect(graphCalls).toHaveLength(18);
+    graphCalls.forEach(([_url, options], index) => {
+      const sender = [account, second, third][Number(activities[index].senderKey.slice(1)) - 1];
+      expect(options.headers.Authorization.endsWith(`token-${sender.homeAccountId}`)).toBe(true);
+      const payload = JSON.parse(options.body);
+      const body = payload.message?.body ?? payload.body;
+      expect(body.content).toBe(activities[index].body);
+      expect(body.content.trim().split(/\s+/).length).toBeGreaterThanOrEqual(payload.message ? 150 : 120);
+      expect(body.content).not.toMatch(/\bAI-(?:MAIL|MTG)-\d+\b|^\s*(Owner|Source|Related)\s*:/im);
+    });
+    expect(screen.getByLabelText('SCENARIO SOURCE').disabled).toBe(true);
+    expect(screen.getByRole('button', { name: 'Generate week' }).disabled).toBe(true);
+  });
+
+  it('allows industry-only generation and preserves recipient and dates', async () => {
+    await prepareAi([account], '');
+    await generate();
+    const generation = fetch.mock.calls.find(([url]) => url.endsWith('/generate'));
+    expect(JSON.parse(generation[1].body).useCase).toBeNull();
+    expect(screen.getByLabelText('RECIPIENT').value).toBe('recipient@example.com');
+    expect(screen.getByLabelText('FIRST DAY OF THE WEEK').value).toBe('2026-12-29');
+  });
+
+  it('invalidates the preview on roster changes, even if a removed sender is added back', async () => {
+    await prepareAi([account, second]);
+    await generate();
+    microsoft.getAllAccounts.mockReturnValue([account]);
+    fireEvent.click(screen.getAllByRole('button', { name: 'Remove' })[1]);
+    await screen.findByRole('alert');
+    expect(screen.getByRole('button', { name: /Send week to demo account/ }).disabled).toBe(true);
+    microsoft.getAllAccounts.mockReturnValue([account, second]);
+    microsoft.loginPopup.mockResolvedValue({ account: second });
+    fireEvent.click(screen.getByRole('button', { name: /Add sender account/ }));
+    await waitFor(() => expect(screen.getAllByRole('button', { name: 'Remove' })).toHaveLength(2));
+    expect(screen.getByRole('button', { name: /Send week to demo account/ }).disabled).toBe(true);
+    await generate();
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByRole('button', { name: /Send week to demo account/ }).disabled).toBe(false);
+  });
+
+  it('preserves the reviewed preview on failure and never silently falls back to preset content', async () => {
+    await prepareAi([account]);
+    await generate();
+    fetch.mockResolvedValueOnce({ ok: false, json: async () => ({ detail: 'Foundry quota exceeded. Try later.' }) });
+    fireEvent.click(screen.getByRole('button', { name: 'Generate week' }));
+    await screen.findByText('Foundry quota exceeded. Try later.');
+    expect(screen.getByRole('heading', { name: 'The Energy & Utilities week' })).toBeTruthy();
+    expect(document.querySelectorAll('.source-ref')).toHaveLength(18);
+    expect(fetch.mock.calls.filter(([url]) => url.startsWith('https://graph.'))).toHaveLength(0);
+  });
+
+  it('rejects short or technically annotated generation without replacing the reviewed preview', async () => {
+    await prepareAi([account]);
+    await generate();
+    for (const fault of ['short', 'footer']) {
+      const invalid = generatedScenarioFixture();
+      invalid.title = 'Invalid replacement';
+      if (fault === 'short') invalid.week[0].emails[0].body = 'Please review the revised draft.';
+      else invalid.week[0].meetings[0].body += '\nSource: AI-MTG-01';
+      fetch.mockResolvedValueOnce({ ok: true, json: async () => invalid });
+      fireEvent.click(screen.getByRole('button', { name: 'Generate week' }));
+      await screen.findByText(/invalid or incorrectly assigned scenario/);
+      expect(screen.queryByText('Invalid replacement')).toBeNull();
+      expect(screen.getByText('Power-station site evaluation')).toBeTruthy();
+      expect(document.querySelectorAll('.source-ref')).toHaveLength(18);
+    }
+    expect(fetch.mock.calls.filter(([url]) => url.startsWith('https://graph.'))).toHaveLength(0);
+  });
+
+  it('locks roster and delivery during generation, and ignores a late cancelled result', async () => {
+    await prepareAi([account]);
+    await generate();
+    let finish;
+    fetch.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    fireEvent.click(screen.getByRole('button', { name: 'Generate week' }));
+    expect(screen.getByRole('button', { name: /Send week to demo account/ }).disabled).toBe(true);
+    expect(screen.getByRole('button', { name: 'Remove' }).disabled).toBe(true);
+    expect(screen.getByLabelText('SCENARIO SOURCE').disabled).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel AI operation' }));
+    await act(async () => finish({
+      ok: true,
+      json: async () => ({ ...generatedScenarioFixture(), title: 'Late cancelled generation' }),
+    }));
+    expect(screen.queryByText('Late cancelled generation')).toBeNull();
+    expect(screen.getByText('Power-station site evaluation')).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Send week to demo account/ }).disabled).toBe(false);
+  });
+
+  it('requires a valid sender roster and generated week before enabling delivery', async () => {
+    microsoft.getAllAccounts.mockReturnValue([]);
+    render(<App />);
+    fireEvent.change(screen.getByLabelText('SCENARIO SOURCE'), { target: { value: 'ai' } });
+    expect(screen.getByRole('button', { name: 'Generate week' }).disabled).toBe(true);
+    expect(screen.getByRole('button', { name: /Send week to demo account/ }).disabled).toBe(true);
+    expect(screen.getByText(/Add sender accounts with display names/)).toBeTruthy();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('rejects an incorrectly assigned generated response instead of enabling send', async () => {
+    await prepareAi([account]);
+    const invalid = generatedScenarioFixture();
+    invalid.week[0].emails[0].senderKey = 's3';
+    fetch.mockResolvedValueOnce({ ok: true, json: async () => invalid });
+    fireEvent.click(screen.getByRole('button', { name: 'Generate week' }));
+    await screen.findByText(/invalid or incorrectly assigned scenario/);
+    expect(screen.getByRole('button', { name: /Send week to demo account/ }).disabled).toBe(true);
+  });
 });
 
 afterEach(() => {

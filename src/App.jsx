@@ -1,9 +1,12 @@
 import { useEffect, useState } from 'react';
 import { PublicClientApplication } from '@azure/msal-browser';
 import { SCENARIOS } from './content.js';
+import FoundrySetup from './FoundrySetup.jsx';
+import { rosterSignature } from './generatedScenario.js';
 
 const GRAPH_SCOPES = ['User.Read', 'Mail.Send', 'Calendars.ReadWrite'];
 const CLIENT_ID = import.meta.env.VITE_AZURE_CLIENT_ID;
+const EMPTY_SCENARIO = { id: 'empty', industry: 'custom', title: 'Generate a week to preview', description: 'No AI scenario generated yet.', week: [] };
 
 function localDateValue(date = new Date()) {
   const year = date.getFullYear();
@@ -41,7 +44,13 @@ function randomSenderAssignments(dayCount, accounts) {
 
 function App() {
   const [scenarioId, setScenarioId] = useState(SCENARIOS[0].id);
-  const scenario = SCENARIOS.find((item) => item.id === scenarioId);
+  const [scenarioMode, setScenarioMode] = useState('preset');
+  const [generated, setGenerated] = useState(null);
+  const [aiWorking, setAiWorking] = useState(false);
+  const isAi = scenarioMode === 'ai';
+  const presetScenario = SCENARIOS.find((item) => item.id === scenarioId);
+  const scenario = isAi ? generated?.scenario || EMPTY_SCENARIO : presetScenario;
+  const presetDayCount = presetScenario.week.length;
   const dayCount = scenario.week.length;
   const emailCount = scenario.week.reduce((total, day) => total + day.emails.length, 0);
   const meetingCount = scenario.week.reduce((total, day) => total + day.meetings.length, 0);
@@ -58,10 +67,18 @@ function App() {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
   const batchLocked = busy || results.length > 0;
+  const settingsLocked = batchLocked || aiWorking;
+  const generatedStale = isAi && generated && (generated.invalidated || generated.signature !== rosterSignature(accounts));
+  const aiReady = !isAi || (generated && !generatedStale);
 
   useEffect(() => {
-    setSenderByDay(randomSenderAssignments(dayCount, accounts));
-  }, [accounts, dayCount]);
+    setSenderByDay(randomSenderAssignments(presetDayCount, accounts));
+  }, [accounts, presetDayCount]);
+
+  useEffect(() => {
+    setGenerated((current) => current && !current.invalidated && current.signature !== rosterSignature(accounts)
+      ? { ...current, invalidated: true } : current);
+  }, [accounts]);
 
   useEffect(() => {
     if (!clientId) {
@@ -108,7 +125,7 @@ function App() {
   const resultById = Object.fromEntries(results.map((result) => [result.id, result]));
 
   async function signIn() {
-    if (!client || accounts.length >= 3 || batchLocked || authenticating) return;
+    if (!client || accounts.length >= 3 || settingsLocked || authenticating) return;
     setMessage('');
     setAuthenticating(true);
     try {
@@ -129,7 +146,7 @@ function App() {
   }
 
   async function removeAccount(accountToRemove) {
-    if (!client || batchLocked || authenticating) return;
+    if (!client || settingsLocked || authenticating) return;
     setAuthenticating(true);
     setMessage('');
     try {
@@ -190,16 +207,20 @@ function App() {
 
   async function sendBatch(event) {
     event.preventDefault();
-    if (!client || !accounts.length || !target.trim() || !startDate || batchLocked || authenticating) return;
+    if (!client || !accounts.length || !target.trim() || !startDate || settingsLocked || authenticating || !aiReady) return;
     const recipient = target.trim();
     const tasks = rows.flatMap((row) => {
       const sender = accounts.find((item) => item.homeAccountId === senderByDay[row.day])
         || accounts[(row.day - 1) % accounts.length];
       return [
-        ...row.emails.map((activity) => ({ id: activity.id, kind: 'email', activity, row, sender })),
-        ...row.meetings.map((activity) => ({ id: activity.id, kind: 'meeting', activity, row, sender })),
+        ...row.emails.map((activity) => ({ id: activity.id, kind: 'email', activity, row, sender: isAi ? activitySender(activity) : sender })),
+        ...row.meetings.map((activity) => ({ id: activity.id, kind: 'meeting', activity, row, sender: isAi ? activitySender(activity) : sender })),
       ];
     });
+    if (tasks.some((task) => !task.sender)) {
+      setMessage('A generated activity no longer has its configured sender. Regenerate the week before sending.');
+      return;
+    }
     const senderCount = new Set(tasks.map((task) => task.sender.homeAccountId)).size;
     const accepted = window.confirm(
       `Scenario: ${scenario.industry} - ${scenario.title}\n\nSend ${emailCount} emails and create ${meetingCount} calendar invitations for ${recipient} using ${senderCount} sender account${senderCount === 1 ? '' : 's'}? Activity will span ${formatDate(startDate)} through ${formatDate(addDays(startDate, dayCount - 1))}.`,
@@ -264,6 +285,22 @@ function App() {
     }
   }
 
+  function activitySender(activity) {
+    const person = generated?.roster.find((item) => item.key === activity.senderKey);
+    return accounts.find((account) => account.homeAccountId === person?.accountId);
+  }
+
+  function activityDetails(activity, meeting = false) {
+    const person = isAi ? generated?.roster.find((item) => item.key === activity.senderKey) : null;
+    const role = isAi ? scenario.stakeholders?.find((item) => item.key === activity.senderKey)?.role : '';
+    return <details className="activity-details">
+      <summary>{person ? `${meeting ? 'Organizer' : 'Sender'}: ${person.displayName} — ${role}` : `Read ${meeting ? 'meeting' : 'email'}`}</summary>
+      {person && <p className="field-hint">{person.username}</p>}
+      {person && activity.relatedSourceRefs?.length > 0 && <p className="field-hint">Related activities: {activity.relatedSourceRefs.join(', ')}</p>}
+      <pre>{activity.body}</pre>
+    </details>;
+  }
+
   return (
     <div className="app-shell">
       <header className="topbar">
@@ -297,6 +334,15 @@ function App() {
 
             <form onSubmit={sendBatch}>
               <div className="field-block">
+                <label className="field-label" htmlFor="scenario-mode">SCENARIO SOURCE</label>
+                <select id="scenario-mode" value={scenarioMode} disabled={settingsLocked || authenticating}
+                  onChange={(event) => setScenarioMode(event.target.value)}>
+                  <option value="preset">Prebuilt scenario</option>
+                  <option value="ai">AI-generated scenario</option>
+                </select>
+              </div>
+              {!isAi && <>
+              <div className="field-block">
                 <label className="field-label" htmlFor="scenario">SCENARIO</label>
                 <select id="scenario" value={scenarioId} onChange={(event) => setScenarioId(event.target.value)} disabled={batchLocked} aria-describedby="scenario-description scenario-counts">
                   {SCENARIOS.map((item) => <option key={item.id} value={item.id}>{item.industry} - {item.title}</option>)}
@@ -305,6 +351,7 @@ function App() {
                 <p className="field-hint" id="scenario-counts">{dayCount} days · {emailCount} emails · {meetingCount} appointments. Preview without signing in.</p>
                 {batchLocked && <p className="field-hint">Reset the batch after sending finishes to change the scenario or delivery settings.</p>}
               </div>
+              </>}
 
               <div className="field-block">
                 <label className="field-label">SENDER ACCOUNT</label>
@@ -314,16 +361,16 @@ function App() {
                       <div className="signed-in" key={senderAccount.homeAccountId}>
                         <span className="account-avatar">{(senderAccount.name || senderAccount.username || 'M').slice(0, 1).toUpperCase()}</span>
                         <span className="account-details"><strong>{senderAccount.name || 'Microsoft account'}</strong><small>{senderAccount.username}</small></span>
-                        <button className="text-button" type="button" onClick={() => removeAccount(senderAccount)} disabled={batchLocked || authenticating}>Remove</button>
+                        <button className="text-button" type="button" onClick={() => removeAccount(senderAccount)} disabled={settingsLocked || authenticating}>Remove</button>
                       </div>
                     ))}
-                    <button className="add-account-button" type="button" onClick={signIn} disabled={!client || batchLocked || authenticating || accounts.length >= 3}>
+                    <button className="add-account-button" type="button" onClick={signIn} disabled={!client || settingsLocked || authenticating || accounts.length >= 3}>
                       <span aria-hidden="true">+</span> {authenticating ? 'Signing in...' : 'Add sender account'} <small>{accounts.length}/3</small>
                     </button>
                   </div>
                 ) : clientId ? (
                   <>
-                    <button className="sign-in-button" type="button" onClick={signIn} disabled={!client || batchLocked || authenticating}>
+                    <button className="sign-in-button" type="button" onClick={signIn} disabled={!client || settingsLocked || authenticating}>
                       <span className="ms-mark" aria-hidden="true"><i /><i /><i /><i /></span>
                       {client ? 'Sign in with Microsoft' : 'Connecting to Microsoft...'}
                       <span className="button-arrow">↗</span>
@@ -340,8 +387,12 @@ function App() {
                     <p className="field-hint">Register an app supporting work, school, and personal Microsoft accounts. <a href="/README.md#microsoft-setup">View setup steps</a></p>
                   </div>
                 )}
-                <p className="field-hint">Up to three work, school, or personal Microsoft accounts with Outlook mailboxes. Sender assignments reshuffle when the roster changes.</p>
+                <p className="field-hint">Up to three work, school, or personal Microsoft accounts with Outlook mailboxes. {isAi ? 'These are your stakeholders. Roster changes require regenerating the scenario.' : 'Sender assignments reshuffle when the roster changes.'}</p>
               </div>
+
+              {isAi && <FoundrySetup accounts={accounts} locked={batchLocked} authenticating={authenticating}
+                onGenerated={setGenerated} onWorkingChange={setAiWorking} />}
+              {generatedStale && <div className="message-banner" role="alert">Sender roster changed. This preview is out of date; regenerate the week before sending.</div>}
 
               <div className="field-block">
                 <label className="field-label" htmlFor="target-email">RECIPIENT</label>
@@ -356,7 +407,7 @@ function App() {
               </div>
 
               <div className="send-area">
-                <button className="send-button" type="submit" disabled={!accounts.length || !target.trim() || !startDate || busy || authenticating || results.length > 0}>
+                <button className="send-button" type="submit" disabled={!accounts.length || !target.trim() || !startDate || settingsLocked || authenticating || !aiReady}>
                   <span>{busy ? 'Sending activity...' : results.length ? 'Batch complete; reset to run again' : 'Send week to demo account'}</span>
                   <span aria-hidden="true">↗</span>
                 </button>
@@ -397,6 +448,7 @@ function App() {
                             <span className="activity-title" title={activity.subject}>{activity.subject}</span>
                             {result && <span className={`activity-status ${result.status}`}>{result.status === 'sent' ? 'SENT' : result.status === 'failed' ? 'FAILED' : 'WAIT'}</span>}
                             {result?.error && <span className="activity-error" title={result.error}>{result.error}</span>}
+                            {activityDetails(activity)}
                           </div>;
                         })}
                         {row.meetings.map((activity) => {
@@ -408,10 +460,11 @@ function App() {
                             <time className="activity-time">{activity.startTime} UTC</time>
                             {result && <span className={`activity-status ${result.status}`}>{result.status === 'sent' ? 'SENT' : result.status === 'failed' ? 'FAILED' : 'WAIT'}</span>}
                             {result?.error && <span className="activity-error" title={result.error}>{result.error}</span>}
+                            {activityDetails(activity, true)}
                           </div>;
                         })}
                       </div>
-                      {accounts.length > 0 && <div className="day-sender"><span>SENDER</span><strong>{sender?.username}</strong></div>}
+                      {!isAi && accounts.length > 0 && <div className="day-sender"><span>SENDER</span><strong>{sender?.username}</strong></div>}
                     </div>
                   </article>
                 );

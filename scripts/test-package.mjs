@@ -33,10 +33,10 @@ function launch() {
   return instance;
 }
 
-function request(url = '/', method = 'GET', host = 'localhost:5173') {
+function request(url = '/', method = 'GET', host = 'localhost:5173', headers = {}, body) {
   return new Promise((resolve, reject) => {
     const request = http.request({
-      hostname: '127.0.0.1', port: 5173, path: url, method, headers: { Host: host },
+      hostname: '127.0.0.1', port: 5173, path: url, method, headers: { Host: host, ...headers },
     }, response => {
       const chunks = [];
       response.on('data', chunk => chunks.push(chunk));
@@ -49,7 +49,7 @@ function request(url = '/', method = 'GET', host = 'localhost:5173') {
     });
     request.setTimeout(2000, () => request.destroy(new Error('HTTP request timed out.')));
     request.on('error', reject);
-    request.end();
+    request.end(body);
   });
 }
 
@@ -98,6 +98,15 @@ try {
   assert.equal((await request('/../README.txt')).status, 404);
   assert.equal((await request('/', 'POST')).status, 405);
   assert.equal((await request('/', 'GET', 'untrusted.example:5173')).status, 400);
+  const invalidGeneration = JSON.stringify({ connectionId: '', industry: '', useCase: null, stakeholders: [] });
+  const apiHeaders = { 'Content-Type': 'application/json', 'X-Autora-Client': '1', Origin: 'http://localhost:5173' };
+  const invalid = await request('/api/foundry/generate', 'POST', 'localhost:5173', apiHeaders, invalidGeneration);
+  assert.equal(invalid.status, 400);
+  assert.equal(JSON.parse(invalid.body).title, 'Invalid generation request');
+  assert.equal((await request('/api/foundry/generate', 'POST', 'localhost:5173',
+    { ...apiHeaders, Origin: 'https://untrusted.example' }, invalidGeneration)).status, 403);
+  assert.equal((await request('/api/foundry/generate', 'POST', 'localhost:5173',
+    { ...apiHeaders, 'X-Autora-Client': '' }, invalidGeneration)).status, 403);
 
   const conflict = launch();
   const result = await Promise.race([
@@ -118,7 +127,7 @@ try {
   afterShutdown.listen(5173, '127.0.0.1');
   await once(afterShutdown, 'listening');
   await new Promise((resolve, reject) => afterShutdown.close(error => error ? reject(error) : resolve()));
-  console.log('Portable ZIP checks passed: extracted launcher, HTML/assets, HEAD, missing files, host restriction, port conflict, and graceful shutdown releasing the port.');
+  console.log('Portable ZIP checks passed: extracted launcher, HTML/assets, HEAD, missing files, host restriction, Foundry API validation/origin protection, port conflict, and graceful shutdown releasing the port.');
 } finally {
   for (const instance of children) {
     if (instance.child.exitCode === null && instance.child.signalCode === null) {

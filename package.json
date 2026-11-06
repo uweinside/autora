@@ -5,8 +5,10 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "dev:api": "dotnet run --project launcher\\ActivitySimulator.csproj -- --api-only --no-browser",
     "build": "vite build",
     "test": "vitest run",
+    "test:api": "dotnet test launcher.Tests\\ActivitySimulator.Tests.csproj && node scripts\\test-foundry-api.mjs",
     "preview": "vite preview",
     "package:windows": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\\package-windows.ps1",
     "test:package": "node scripts\\test-package.mjs"

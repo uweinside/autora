@@ -1,13 +1,15 @@
 using System.Diagnostics;
 using System.Reflection;
 using Microsoft.AspNetCore.StaticFiles;
+using Autora.Foundry;
+using Autora.Middleware;
 
 const string address = "http://localhost:5173";
 const string resourcePrefix = "wwwroot/";
 
-if (args.Any(argument => argument != "--no-browser"))
+if (args.Any(argument => argument is not ("--no-browser" or "--api-only")))
 {
-    Console.Error.WriteLine("Usage: AutoraActivitySimulator.exe [--no-browser]");
+    Console.Error.WriteLine("Usage: AutoraActivitySimulator.exe [--no-browser] [--api-only]");
     return 1;
 }
 
@@ -28,14 +30,30 @@ try
         Args = [],
         ContentRootPath = AppContext.BaseDirectory,
     });
-    builder.WebHost.ConfigureKestrel(options => options.ListenLocalhost(5173));
+    var apiOnly = args.Contains("--api-only");
+    builder.WebHost.ConfigureKestrel(options =>
+    {
+        options.ListenLocalhost(apiOnly ? 5174 : 5173);
+        options.Limits.MaxRequestBodySize = 16_384;
+    });
+    builder.Services.AddProblemDetails();
+    builder.Services.AddExceptionHandler<ApiExceptionHandler>();
+    builder.Services.AddOpenApi();
+    builder.Services.AddSingleton<IFoundryAuthentication, FoundryAuthentication>();
+    builder.Services.AddHttpClient("Foundry", client => client.Timeout = Timeout.InfiniteTimeSpan)
+        .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
+    builder.Services.AddSingleton<IFoundryService>(services =>
+        new FoundryService(services.GetRequiredService<IHttpClientFactory>().CreateClient("Foundry"),
+            services.GetRequiredService<IFoundryAuthentication>()));
     await using var application = builder.Build();
     var contentTypes = new FileExtensionContentTypeProvider();
+    application.UseExceptionHandler();
 
     application.Use(async (context, next) =>
     {
         // Only accept the registered browser origin, including its fixed port.
-        if (!string.Equals(context.Request.Host.Value, "localhost:5173", StringComparison.OrdinalIgnoreCase))
+        var expectedHost = apiOnly ? "localhost:5174" : "localhost:5173";
+        if (!string.Equals(context.Request.Host.Value, expectedHost, StringComparison.OrdinalIgnoreCase))
         {
             context.Response.StatusCode = StatusCodes.Status400BadRequest;
             await context.Response.WriteAsync("Use http://localhost:5173 to open this application.");
@@ -44,8 +62,23 @@ try
 
         context.Response.Headers.CacheControl = "no-store";
         context.Response.Headers.XContentTypeOptions = "nosniff";
+        if (context.Request.Path.StartsWithSegments("/api"))
+        {
+            var origin = context.Request.Headers.Origin.ToString();
+            if ((origin.Length > 0 && origin != address) ||
+                context.Request.Headers["Sec-Fetch-Site"] == "cross-site" ||
+                context.Request.Headers["X-Autora-Client"] != "1" ||
+                !context.Request.HasJsonContentType())
+            {
+                await Results.Problem(statusCode: 403, title: "Local API access denied",
+                    detail: "Use the simulator's same-origin JSON client to access this API.").ExecuteAsync(context);
+                return;
+            }
+        }
         await next(context);
     });
+    application.MapFoundry();
+    if (application.Environment.IsDevelopment()) application.MapOpenApi();
 
     application.MapMethods("/{**path}", ["GET", "HEAD"], (HttpContext context) =>
     {
@@ -60,10 +93,11 @@ try
     });
 
     await application.StartAsync();
-    Console.WriteLine($"\nAutora Activity Simulator is running at {address}");
+    var servingAddress = apiOnly ? $"http://localhost:5174 (API only; open Vite at {address})" : address;
+    Console.WriteLine($"\nAutora Activity Simulator is running at {servingAddress}");
     Console.WriteLine("Keep this window open while using the app. Press Enter or Ctrl+C to stop.");
 
-    if (!args.Contains("--no-browser"))
+    if (!args.Contains("--no-browser") && !apiOnly)
     {
         try
         {
@@ -88,7 +122,7 @@ try
 catch (Exception error)
 {
     Console.Error.WriteLine($"\nCould not start Autora Activity Simulator: {error.Message}");
-    Console.Error.WriteLine("If port 5173 is already in use, close the other simulator or development server and try again.");
+    Console.Error.WriteLine($"If port {(args.Contains("--api-only") ? 5174 : 5173)} is already in use, close the other simulator or development server and try again.");
     if (!Console.IsInputRedirected)
     {
         Console.Error.WriteLine("Press Enter to close.");

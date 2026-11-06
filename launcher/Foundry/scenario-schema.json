@@ -1,0 +1,67 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["title", "description", "stakeholders", "week"],
+  "properties": {
+    "title": { "type": "string" },
+    "description": { "type": "string" },
+    "stakeholders": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["key", "role"],
+        "properties": {
+          "key": { "type": "string" },
+          "role": { "type": "string" }
+        }
+      }
+    },
+    "week": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["emails", "meetings"],
+        "properties": {
+          "emails": { "type": "array", "items": { "$ref": "#/$defs/email" } },
+          "meetings": { "type": "array", "items": { "$ref": "#/$defs/meeting" } }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "email": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sourceRef", "subject", "body", "senderKey", "relatedSourceRefs"],
+      "properties": {
+        "sourceRef": { "type": "string" },
+        "subject": { "type": "string" },
+        "body": {
+          "type": "string",
+          "description": "A natural, substantive workplace email: 180-260 words, never fewer than 150, at most 4000 characters. Use 3-5 paragraphs with context, concrete details, trade-offs and a clear next action/deadline. No technical IDs, Owner/Source/Related labels or demo disclaimers."
+        },
+        "senderKey": { "type": "string" },
+        "relatedSourceRefs": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "meeting": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sourceRef", "subject", "body", "senderKey", "relatedSourceRefs", "startTime", "endTime"],
+      "properties": {
+        "sourceRef": { "type": "string" },
+        "subject": { "type": "string" },
+        "body": {
+          "type": "string",
+          "description": "A substantive meeting invitation: 140-220 words, never fewer than 120, at most 4000 characters. Include background, purpose, agenda, preparation and expected decisions/follow-up. No technical IDs, Owner/Source/Related labels or demo disclaimers."
+        },
+        "senderKey": { "type": "string" },
+        "relatedSourceRefs": { "type": "array", "items": { "type": "string" } },
+        "startTime": { "type": "string" },
+        "endTime": { "type": "string" }
+      }
+    }
+  }
+}

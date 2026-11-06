@@ -52,6 +52,9 @@ jobs:
       - name: Install dependencies
         run: npm.cmd ci
 
+      - name: Test scenarios and local Foundry API
+        run: npm.cmd test && npm.cmd run build && npm.cmd run test:api
+
       - name: Build portable ZIP
         run: npm.cmd run package:windows
 
