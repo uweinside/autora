@@ -1,6 +1,24 @@
 # Autora Activity Simulator
 
-A small browser tool that signs in to up to three work, school, or personal Microsoft accounts, sends 24 fictional Autora project emails, and creates 10 calendar appointments with the chosen recipient invited. The scenario follows an energy company assessing entry into data-center power. Its mail and meeting notes include source IDs, workstream owners, decisions, deadlines, assumptions, and open risks for catch-up, prioritization, follow-up, and executive-briefing demos. The selected date is day one; activity runs across that date and the next six days. Email is sent immediately, while appointments are created on their dated slots (in UTC). When the sender roster changes, the app randomly and evenly assigns the seven days across connected senders. The preview shows each day's sender; that account creates the day's emails and meeting invitations.
+A small browser tool that signs in to up to three work, school, or personal Microsoft accounts and sends fictional industry-specific emails and calendar invitations to a chosen recipient. Choose a prebuilt Utilities, Retail, or Automotive scenario and review its seven-day preview before sending. The mail and meeting notes include source IDs, owners, decisions, deadlines, and follow-ups for catch-up, prioritization, and briefing demos. The selected date is day one; activity runs across that date and the next six days. Email is sent immediately, while appointments are created on their dated slots (in UTC). When the sender roster changes, the app randomly and evenly assigns the seven days across connected senders. The preview shows each day's sender; that account creates the day's emails and meeting invitations.
+
+## Scenarios
+
+| Industry | Everyday scenario | Emails | Appointments |
+|---|---|---|---|
+| Utilities (default) | Service and maintenance coordination: handle a delayed equipment kit, reschedule a customer visit, and improve customer reminders. | 14 | 4 |
+| Retail | Store operations and stock availability: cover a replenishment delay with a store transfer, arrange staffing, and follow up with customers. | 12 | 4 |
+| Automotive | Production and supplier coordination: adjust batch order for a parts delay, resolve incomplete labels, and improve shift handovers. | 14 | 5 |
+
+Each scenario is a separate fictional seven-day story with its own emails and appointments; specialist industry knowledge is not required. The former data-center example has been removed. Selection updates the preview, counts, and send confirmation without sending anything or requiring sign-in. Switching scenarios preserves the recipient, start date, and sender assignments. The selection is not saved across page reloads.
+
+Once sending starts, the scenario and delivery settings are locked until the batch finishes and you choose **Start another run**. This clears local batch status only; it does not delete delivered mail or appointments. Sending again creates another batch, even if a previous run partly failed.
+
+### Development and adding scenarios
+
+Run `npm test` for catalog checks and UI/delivery regression tests using mocked Microsoft sign-in and Graph requests (no real messages or invitations). Run `npm run build` for the production website.
+
+Scenario content lives in `src/scenarios`; `src/content.js` registers the catalog. Each catalog entry has a stable `id`, `industry`, `title`, `description`, and a `week` array of seven daily `{ emails, meetings }` entries. Every activity has a unique `sourceRef`, `subject`, and `body`; meetings also specify `startTime` and `endTime` as `HH:mm` in UTC. Use a distinct source-reference prefix, keep cross-references within the scenario, and include consistent owners, relative-day deadlines, and follow-ups. Activity counts are derived from the content, not hardcoded in the UI. Update the catalog tests and table above when changing the available scenarios or their activity counts.
 
 ## Microsoft setup
 
