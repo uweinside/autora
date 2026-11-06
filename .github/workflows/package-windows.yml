@@ -25,7 +25,7 @@ jobs:
       VITE_AZURE_CLIENT_ID: ''
     steps:
       - name: Check out source
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Validate package version
         id: package
@@ -39,13 +39,13 @@ jobs:
           "archive=autora-activity-simulator-$version-win-x64.zip" >> $env:GITHUB_OUTPUT
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: '22'
           cache: npm
 
       - name: Set up .NET
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@v6
         with:
           dotnet-version: '10.0.x'
 
@@ -59,7 +59,7 @@ jobs:
         run: npm.cmd run test:package
 
       - name: Upload tested ZIP
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: windows-x64
           path: release\${{ steps.package.outputs.archive }}
@@ -75,7 +75,7 @@ jobs:
       contents: write
     steps:
       - name: Download tested ZIP
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: windows-x64
           path: release
